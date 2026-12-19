@@ -1,0 +1,30 @@
+# Larkfly 综合示例：一门类 Python 语法、直接编译成 x86-64 机器码的语言
+
+def fib(n):
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+def classify(s):
+    if "Larkfly" in s:
+        return "larkflyish"
+    elif "z" not in s and len(s) < 5:
+        return "short"
+    else:
+        return "other"
+
+print("fib(20):", fib(20))
+squares = [x * x for x in range(1, 11)]
+print("squares:", squares)
+print("big:", [x for x in squares if x > 40])
+print(3 in squares, 3 not in squares, "ark" in "Larkfly", "zz" not in "Larkfly")
+print(abs(-99), min(7, 2), max(7, 2))
+print(range(2, 10, 3))
+print(classify("I love Larkfly"), classify("abc"), classify("zzzzzz"))
+words = ["a", "bb", "ccc"]
+out = ""
+for w in words:
+    out = out + w + "/"
+print(out, len(out))
+print(str(len(squares)) + " squares", int("100") // 7)
+print(False or "fallback", True and 42)

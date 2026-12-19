@@ -1,0 +1,4 @@
+# 可选开发依赖：仅用于 tests/test_asm.py 的编码往返性质测试（用 capstone 解码
+# 编码器发出的每条指令）。固定向量 / ELF 断言只需要 Python；缺少 capstone 时
+# 往返段自动跳过，不影响固定断言。
+capstone>=5

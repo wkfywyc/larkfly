@@ -1,0 +1,20 @@
+# 网络能力展示：用 run() 起本地服务，再用 http_get() 直接发 syscall 取回
+# 全程无 libc、无动态链接、无 Python 扩展参与运行期
+#
+# 注意：后台服务用 PID 文件精确回收，不要用 pkill -f（会误伤调用方 shell）。
+
+run("(python3 -m http.server 18099 --bind 127.0.0.1 >/dev/null 2>&1 & echo $! > /tmp/larkfly_net_pid) ; sleep 0.4")
+
+r = http_get("127.0.0.1", 18099, "/")
+print("code:", r["code"])
+print("body bytes:", len(r["body"]))
+print("has listing:", "Directory listing" in r["body"])
+
+fd = tcp_open("127.0.0.1", 18099)
+print("raw tcp:", fd != None)
+if fd != None:
+    print("send:", tcp_send(fd, "GET / HTTP/1.0\r\n\r\n") > 0)
+    print("recv:", len(tcp_recv(fd)) > 0)
+    tcp_close(fd)
+
+run("kill $(cat /tmp/larkfly_net_pid) 2>/dev/null ; rm -f /tmp/larkfly_net_pid")

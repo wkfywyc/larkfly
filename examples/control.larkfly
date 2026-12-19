@@ -1,0 +1,27 @@
+def fib(n):
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+def classify(n):
+    if n < 0:
+        return "neg"
+    elif n == 0:
+        return "zero"
+    else:
+        return "pos"
+
+print("fib:")
+for i in range(12):
+    print(i, fib(i))
+print(classify(-5), classify(0), classify(9))
+i = 0
+total = 0
+while True:
+    i += 1
+    if i > 10:
+        break
+    if i % 2 == 0:
+        continue
+    total += i
+print("odd sum:", total)

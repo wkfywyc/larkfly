@@ -1,0 +1,5 @@
+# Larkfly: hello, machine code
+print("Hello, Larkfly!")
+print(1 + 2 * 3)
+name = "world"
+print("hello", name)

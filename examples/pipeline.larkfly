@@ -1,0 +1,29 @@
+# 一个真正的胶水脚本
+# 生成数据 -> 调系统命令 -> 解析文本 -> 字典统计 -> 汇总落盘 -> 读回
+
+write("/tmp/larkfly_pipeline.txt", "alpha\nbeta\nalpha\ngamma\nbeta\nalpha\n")
+text = read("/tmp/larkfly_pipeline.txt")
+
+freq = dict()
+for line in lines(text):
+    w = strip(line)
+    if w == "":
+        continue
+    if w in freq:
+        freq[w] = freq[w] + 1
+    else:
+        freq[w] = 1
+
+print("freq:", freq)
+print("keys:", keys(freq))
+print("alpha:", freq["alpha"], "missing:", freq["zzz"])
+
+r = run("wc -l /tmp/larkfly_pipeline.txt")
+print("wc:", strip(r["out"]), "code:", r["code"])
+
+report = join(", ", keys(freq)) + "\n"
+write("/tmp/larkfly_pipeline_report.txt", report)
+print("report:", read("/tmp/larkfly_pipeline_report.txt"))
+print("exists:", exists("/tmp/larkfly_pipeline_report.txt"))
+print("args:", args())
+print("upper:", upper(join("-", keys(freq))))

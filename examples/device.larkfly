@@ -1,0 +1,18 @@
+# 把设备当文件读写：普通文件、mmap 窗口、字节/字读写
+p = "/tmp/larkfly_device_demo.txt"
+fd = dev_open(p, "w")
+print("write:", dev_write(fd, "ABCDE"))
+dev_close(fd)
+fd = dev_open(p, "rw")
+m = dev_mmap(fd, 0, 4096)
+print("mapped:", m != None)
+if m != None:
+    print("bytes:", peek(m, 0), peek(m, 1))
+    poke(m, 0, 90)
+    print("after:", peek(m, 0), peek32(m, 0))
+dev_close(fd)
+fd = dev_open(p, "r")
+print("seek:", dev_seek(fd, 0))
+print("read:", dev_read(fd, 3))
+dev_close(fd)
+print("missing:", dev_open("/tmp/no_such_larkfly_file", "r"))

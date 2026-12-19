@@ -1,0 +1,13 @@
+# 更像 Python 的写法：链式比较、幂运算、字符串重复、字典默认值、断言
+print(2 ** 10, 2 ** 3 ** 2)
+print("ab" * 3, 3 * "xy")
+n = 25
+n //= 4
+n %= 3
+print("n:", n)
+x = 2
+print(1 < x < 3, 1 <= x <= 2, 0 < x < 2)
+d = {"a": 7}
+print(get(d, "a", 9), get(d, "zz", 9))
+assert 0 <= x < 10
+print("all good")

@@ -1,0 +1,15 @@
+# 只在用到小数的程序里，编译器才给这个二进制装上"小数"标签档。
+# 同一份源码用 --flavor compat 编译会直接拒绝；用 --flavor float 可在
+# 不含小数的程序上强制装档（产物会略微变大，跑起来不变）。
+price = 12.5
+tax = 0.075
+count = 3
+print("unit:", price, "tax:", tax)
+print("subtotal:", price + 0.5)
+total = price
+i = 0
+while i < count:
+    total = total + 0.25
+    i += 1
+print("total:", total, "as text:", str(total))
+print("compare:", total > 13.0, 13 < total, not 0.0)

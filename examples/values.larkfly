@@ -1,0 +1,9 @@
+s = "abc"
+print(s + "def", len(s), s[0], s[-1])
+print("a" < "b", "a" >= "b", "a" == "a", "a" != "b")
+print(0 or 5, 3 and "yes", not [], not [1], not "")
+print(-7 // 2, -7 % 2, 7 // -2, 7 % -2)
+print(str(42) + "!", int("-17") + 1)
+for ch in "Larkfly":
+    print(ch)
+print(True, False, None)

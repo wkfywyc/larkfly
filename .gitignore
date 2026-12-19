@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Larkfly 编译产物（源码与示例产物不入库，本地生成）
+/hello
+/fixed
+/showcase
+/pipeline
+/netdemo
+/h0
+/h1
+/h2
+/h3
+/build/
+/benchmarks/bin/
+*.elf64
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest   # Linux x86-64，Larkfly 产物唯一支持的平台
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安装开发依赖（capstone，用于编码往返测试）
+        run: python3 -m pip install -r requirements-dev.txt
+      - name: 编码器 / ELF 单元测试（固定断言 + 往返）
+        run: python3 tests/test_asm.py
+      - name: 回归测试（编译成真 ELF 并与 Python 答案逐字节比对）
+        run: python3 tests/run_tests.py
+      - name: 编译全部示例
+        run: make examples
+      - name: 档位机制检查
+        run: |
+          python3 larkflyc.py examples/hello.larkfly -o build/t0 --tags --run
+          python3 larkflyc.py examples/fixed.larkfly -o build/t1 --tags --run
+          python3 larkflyc.py examples/hello.larkfly -o build/t2 --flavor float --tags --run
+          if python3 larkflyc.py examples/fixed.larkfly -o build/t3 --flavor compat; then
+            echo "compat 档本应拒绝小数字面量"; exit 1
+          fi
+      - name: 教程代码块可编译性
+        run: |
+          python3 - <<'PY'
+          import re
+          from larkfly.codegen import compile_source
+          text = open('docs/Larkfly入门教程.md', encoding='utf-8').read()
+          blocks = re.findall(r'```python\n(.*?)```', text, re.S)
+          for i, src in enumerate(blocks):
+              compile_source(src)
+          print('教程代码块全部可编译:', len(blocks))
+          PY

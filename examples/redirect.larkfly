@@ -1,0 +1,24 @@
+# HTTP 跳转、切片、错误可捕获：全部在 Larkfly 语言层自己搭，不用额外的库
+run("(python3 examples/redirect_server.py >/dev/null 2>&1 & echo $! > /tmp/larkfly_redir_pid) ; sleep 0.4")
+
+def follow(host, port, path):
+    r = http_raw(host, port, path)
+    p = find(r, "Location: ")
+    if p < 0:
+        return r
+    rest = r[p+10:]
+    q = find(rest, "\r\n")
+    return follow(host, port, rest[:q])
+
+first = http_raw("127.0.0.1", 18095, "/start")
+print("first is 302:", find(first, "302") >= 0)
+last = follow("127.0.0.1", 18095, "/start")
+print("last is 200:", find(last, "200") >= 0)
+print("body:", last[find(last, "\r\n\r\n")+4:])
+
+try:
+    print(1 // 0)
+except:
+    print("handled:", error())
+
+run("kill $(cat /tmp/larkfly_redir_pid) 2>/dev/null ; rm -f /tmp/larkfly_redir_pid")
