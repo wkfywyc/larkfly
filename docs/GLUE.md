@@ -58,7 +58,7 @@ wc: 6 /tmp/larkfly_pipeline.txt code: 0
 | `read(path)` | 字符串或 `None` | 读整个文件；失败返回 `None` |
 | `write(path, s)` / `append(path, s)` | 字节数或 `None` | 覆盖写 / 追加写 |
 
-**`run()` 的一个坑**（Linux）：它靠 pipe 的 EOF 判断子进程结束。后台服务必须把 stdout/stderr 重定向走，且要**用 PID 文件精确回收**，不要用 `pkill -f`（会匹配到调用方 shell 自己的命令行）。正确写法见 `examples/net.larkfly`。Windows 版 `run()` 用 `CreateProcessA` 等待子进程结束，不使用 `fork/exec`，但走的是 cmd，命令语法与引号规则要按 cmd 来；`env()` 在 Windows 上对缺失或空值都返回 `None`（Linux 空值返回 `""`）。
+**`run()` 的一个坑**（Linux）：它靠 pipe 的 EOF 判断子进程结束。后台服务必须把 stdout/stderr 重定向走，且要**用 PID 文件精确回收**，不要用 `pkill -f`（会匹配到调用方 shell 自己的命令行）。正确写法见 `examples/net.larkfly`。Windows 版 `run()` 用 `CreateProcessA` 等待子进程结束，不使用 `fork/exec`，但走的是 cmd，命令语法与引号规则要按 cmd 来。子进程的 stdin 固定为 NULL（不继承宿主），需要读 stdin 的命令会立刻拿到 EOF；要喂数据请先把内容写进文件再用命令读取。父子进程间只能交换 stdout/stderr 文本，不能通过 stdin 流式输入。`env()` 在 Windows 上对缺失或空值都返回 `None`（Linux 空值返回 `""`）。
 
 ### 新增：输入、时间、文件系统
 
