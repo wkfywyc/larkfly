@@ -1286,15 +1286,13 @@ def _emit_win_run(a):
         a.mov_mi32(R10, off, 0)
     a.mov_mi32(R10, 0, 104)            # cb
     a.mov_mi32(R10, 60, 0x100)         # dwFlags = STARTF_USESTDHANDLES
-    a.mov_ri(RCX, -10)
-    a.call_import(K32, "GetStdHandle")
-    a.cmp_ri(RAX, -1); a.jcc(E, "rt:win_run.noin")
-    a.test_rr(RAX, RAX); a.jcc(NE, "rt:win_run.havein")
-    a.label("rt:win_run.noin")
+    # Give the child a NULL stdin. `run()` has no way to feed stdin, and
+    # inheriting the host's stdin makes console commands that probe/read it
+    # (find, more, sort, ...) block forever when the host is driven by a pipe
+    # or a test harness. A NULL handle makes them see EOF immediately.
     a.xor_rr(RAX, RAX)
-    a.label("rt:win_run.havein")
     a.mov_ri_label(R10, "d:win_si")
-    a.mov_mr(R10, 80, RAX)             # hStdInput
+    a.mov_mr(R10, 80, RAX)             # hStdInput = NULL, never inherited
     a.mov_ri_label(R11, "d:win_hw")
     a.mov_rm(RAX, R11, 0)
     a.mov_mr(R10, 88, RAX)             # hStdOutput
