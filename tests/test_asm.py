@@ -226,7 +226,7 @@ check("ph vaddr/offset congruent mod align",
 check("elf size", len(elf), CODE_START + 16)
 
 # --------------------------------------------- a real program image is sane
-elf = compile_source('print("hi")\n')
+elf = compile_source('print("hi")\n', target="linux")
 check("prog magic", elf[:4], b"\x7fELF")
 check("prog class", elf[4], 2)                  # ELFCLASS64
 check("prog type", u16(elf, 16), 2)              # ET_EXEC

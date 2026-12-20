@@ -8,7 +8,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest   # Linux x86-64，Larkfly 产物唯一支持的平台
+    runs-on: ubuntu-latest   # Linux x86-64 目标：编译 ELF 并运行
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,3 +41,17 @@ jobs:
               compile_source(src)
           print('教程代码块全部可编译:', len(blocks))
           PY
+
+  windows:
+    runs-on: windows-latest   # Windows x64 目标：编译原生 PE64 .exe 并运行
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 安装开发依赖（capstone，用于编码往返测试）
+        run: python -m pip install -r requirements-dev.txt
+      - name: 编码器 / ELF 单元测试（固定断言 + 往返）
+        run: python tests/test_asm.py
+      - name: 回归测试（编译成原生 .exe 并与 Python 答案逐字节比对）
+        run: python tests/run_tests.py

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Regression suite: compile each Larkfly program to a real ELF and diff against a Python oracle."""
+"""Regression suite: compile each Larkfly program to a native executable and diff against a Python oracle."""
 
+import atexit
+import inspect
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -9,6 +12,55 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from larkfly.codegen import compile_source, CompileError
 from larkfly.frontend import LarkflyError
+
+WIN = os.name == "nt"
+# Build for the host platform: PE64 on Windows, ELF64 everywhere else.
+TARGET = "windows" if WIN else "linux"
+
+try:
+    _compile_params = inspect.signature(compile_source).parameters
+except (TypeError, ValueError):
+    _compile_params = {}
+_HAS_TARGET = "target" in _compile_params or any(
+    p.kind is inspect.Parameter.VAR_KEYWORD for p in _compile_params.values())
+
+
+def compile_target(src):
+    """Compile *src* for TARGET, falling back for backends without a target selector."""
+    if _HAS_TARGET:
+        return compile_source(src, target=TARGET)
+    return compile_source(src)
+
+
+if WIN:
+    # Scratch directory for the paths that the Lark programs themselves touch.
+    LARK_TMP = tempfile.mkdtemp(prefix="larkflytest_")
+    atexit.register(shutil.rmtree, LARK_TMP, ignore_errors=True)
+else:
+    LARK_TMP = None
+
+
+def _win_path(name):
+    """Forward-slash path under the Windows scratch directory."""
+    return os.path.join(LARK_TMP, name).replace("\\", "/")
+
+
+def _lark_string(text):
+    """Render *text* as a double-quoted Larkfly string literal."""
+    escapes = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+    return '"' + "".join(escapes.get(ch, ch) for ch in text) + '"'
+
+
+def _lark_trim(text):
+    """Mirror Larkfly's strip(): trims spaces, tabs, LF and CR at both ends."""
+    return text.strip(" \t\n\r")
+
+
+def _cmd_capture(cmd):
+    """Run *cmd* the way rt:run does on Windows and return (exit code, raw stdout)."""
+    proc = subprocess.run("cmd.exe /c " + cmd, capture_output=True)
+    return proc.returncode, proc.stdout.decode("latin-1")
+
 
 CASES = []
 
@@ -139,7 +191,7 @@ for x in [1, 2, 3]:
 print(s)
 for x in []:
     print("never")
-""", lambda: "L\na\nr\nk\n123\n")
+""", lambda: "L\na\nr\nk\nf\nl\ny\n123\n")
 
 case("sieve", """
 def primes_upto(n):
@@ -249,29 +301,55 @@ for k in d:
     '{"a": 1, "b": two} 2 [a, b]', "1 two None", "True False True",
     "a 1", "b two"]) + "\n")
 
-case("glue_files", r'''
-write("/tmp/larkfly_test_glue.txt", "hello\n")
-append("/tmp/larkfly_test_glue.txt", "world\n")
-print(read("/tmp/larkfly_test_glue.txt"))
-print(exists("/tmp/larkfly_test_glue.txt"), exists("/tmp/larkfly_no_such_zzz"))
-print(read("/tmp/larkfly_no_such_zzz"))
-''', lambda: "hello\nworld\n\nTrue False\nNone\n")
+_GLUE_FILE = "/tmp/larkfly_test_glue.txt" if not WIN else _win_path("larkfly_test_glue.txt")
+_GLUE_FILE_MISSING = "/tmp/larkfly_no_such_zzz" if not WIN else _win_path("larkfly_no_such_zzz")
+_GLUE_FILES_SRC = r'''
+write(@@GLUE_FILE@@, "hello\n")
+append(@@GLUE_FILE@@, "world\n")
+print(read(@@GLUE_FILE@@))
+print(exists(@@GLUE_FILE@@), exists(@@GLUE_FILE_MISSING@@))
+print(read(@@GLUE_FILE_MISSING@@))
+'''.replace("@@GLUE_FILE@@", _lark_string(_GLUE_FILE)).replace(
+    "@@GLUE_FILE_MISSING@@", _lark_string(_GLUE_FILE_MISSING))
+case("glue_files", _GLUE_FILES_SRC, lambda: "hello\nworld\n\nTrue False\nNone\n")
 
-case("glue_run", r'''
-r = run("echo hi; echo bye")
+_RUN_CMD = "echo hi; echo bye" if not WIN else "echo hi & echo bye"
+_RUN_EXIT_CMD = "exit 7"
+_GLUE_RUN_SRC = r'''
+r = run(@@RUN_CMD@@)
 print(r["code"], strip(r["out"]))
-r = run("exit 7")
+r = run(@@RUN_EXIT_CMD@@)
 print(r["code"], r["out"])
-''', lambda: "0 hi\nbye\n7 \n")
+'''.replace("@@RUN_CMD@@", _lark_string(_RUN_CMD)).replace(
+    "@@RUN_EXIT_CMD@@", _lark_string(_RUN_EXIT_CMD))
+
+
+def _glue_run_expected():
+    if WIN:
+        # cmd.exe writes CRLF and "echo hi & echo bye" leaves the space before "&".
+        code1, out1 = _cmd_capture(_RUN_CMD)
+        code2, out2 = _cmd_capture(_RUN_EXIT_CMD)
+        return "%d %s\n%d %s\n" % (code1, _lark_trim(out1), code2, out2)
+    return "0 hi\nbye\n7 \n"
+
+
+case("glue_run", _GLUE_RUN_SRC, _glue_run_expected)
 
 case("glue_args", r'''
 print(len(args()), args()[1], args()[2])
 print(env("LARKFLY_GLUE_TEST"))
 ''', lambda: "3 X Y\nVALUE\n", argv=("X", "Y"))
 
-case("glue_pipeline", r'''
-write("/tmp/larkfly_pipeline_t.txt", "alpha\nbeta\nalpha\n")
-text = read("/tmp/larkfly_pipeline_t.txt")
+_PIPE_FILE = "/tmp/larkfly_pipeline_t.txt" if not WIN else _win_path("larkfly_pipeline_t.txt")
+_PIPE_REPORT = "/tmp/larkfly_pipeline_t_report.txt" if not WIN else _win_path("larkfly_pipeline_t_report.txt")
+if WIN:
+    # No wc in cmd; find /c /v "" prints the line count (the oracle runs the same command).
+    _PIPE_CMD = 'find /c /v "" "' + _PIPE_FILE + '"'
+else:
+    _PIPE_CMD = "wc -l /tmp/larkfly_pipeline_t.txt"
+_GLUE_PIPELINE_SRC = r'''
+write(@@PIPE_FILE@@, "alpha\nbeta\nalpha\n")
+text = read(@@PIPE_FILE@@)
 freq = dict()
 for line in lines(text):
     w = strip(line)
@@ -282,12 +360,25 @@ for line in lines(text):
     else:
         freq[w] = 1
 print(freq, keys(freq))
-r = run("wc -l /tmp/larkfly_pipeline_t.txt")
+r = run(@@PIPE_CMD@@)
 print(strip(r["out"]), r["code"])
-write("/tmp/larkfly_pipeline_t_report.txt", join("-", keys(freq)))
-print(read("/tmp/larkfly_pipeline_t_report.txt"))
-''', lambda: '{"alpha": 2, "beta": 1} [alpha, beta]\n'
-                '3 /tmp/larkfly_pipeline_t.txt 0\nalpha-beta\n')
+write(@@PIPE_REPORT@@, join("-", keys(freq)))
+print(read(@@PIPE_REPORT@@))
+'''.replace("@@PIPE_FILE@@", _lark_string(_PIPE_FILE)).replace(
+    "@@PIPE_CMD@@", _lark_string(_PIPE_CMD)).replace(
+    "@@PIPE_REPORT@@", _lark_string(_PIPE_REPORT))
+
+
+def _glue_pipeline_expected():
+    if WIN:
+        code, out = _cmd_capture(_PIPE_CMD)
+        return ('{"alpha": 2, "beta": 1} [alpha, beta]\n'
+                + _lark_trim(out) + " " + str(code) + "\nalpha-beta\n")
+    return ('{"alpha": 2, "beta": 1} [alpha, beta]\n'
+            '3 /tmp/larkfly_pipeline_t.txt 0\nalpha-beta\n')
+
+
+case("glue_pipeline", _GLUE_PIPELINE_SRC, _glue_pipeline_expected)
 
 
 case("glue_lang", r'''
@@ -303,16 +394,21 @@ print(getcwd() != "")
 ''', lambda: "\n".join([
     "1 2 2 True False", "[1, 9, 7]", '1 {"b": 2} 1', "True None", "True"]) + "\n")
 
-case("glue_fs", r'''
-d = "/tmp/larkfly_test_fs"
+_FS_DIR = "/tmp/larkfly_test_fs" if not WIN else _win_path("larkfly_test_fs")
+# rmdir needs the forward-slash path quoted on Windows, otherwise cmd treats it as a switch.
+_RMDIR_EXPR = ('run("rmdir " + d)["code"]' if not WIN
+               else 'run("rmdir \\"" + d + "\\"")["code"]')
+_GLUE_FS_SRC = r'''
+d = @@FS_DIR@@
 print(mkdir(d))
 print(write(d + "/a.txt", "A\n"), append(d + "/a.txt", "B\n"))
 print(read(d + "/a.txt"))
 print(rename(d + "/a.txt", d + "/b.txt"), exists(d + "/b.txt"))
 print(len(listdir(d)), "b.txt" in listdir(d))
 print(remove(d + "/b.txt"), exists(d + "/b.txt"))
-print(run("rmdir " + d)["code"])
-''', lambda: "True\n2 2\nA\nB\n\nTrue True\n1 True\nTrue False\n0\n")
+print(@@RMDIR@@)
+'''.replace("@@FS_DIR@@", _lark_string(_FS_DIR)).replace("@@RMDIR@@", _RMDIR_EXPR)
+case("glue_fs", _GLUE_FS_SRC, lambda: "True\n2 2\nA\nB\n\nTrue True\n1 True\nTrue False\n0\n")
 
 case("glue_net", r'''
 print(dns("example.test", "127.0.0.1", 5354))
@@ -324,6 +420,14 @@ print(tcp_send(fd, "GET / HTTP/1.0\r\n\r\n") > 0, len(tcp_recv(fd)) > 0, tcp_clo
 
 
 
+def _glue_keep_expected():
+    if WIN:
+        _, out = _cmd_capture("echo hello")
+        # The raw (CRLF-terminated) run() output is embedded in the list on the last line.
+        return "200 HELLO\n" + _lark_trim(out) + "\n[" + out + ", HELLO]\n"
+    return "200 HELLO\nhello\n[hello\n, HELLO]\n"
+
+
 case("glue_keep", r'''
 r = run("echo hello")
 h = http_get("127.0.0.1", 18081, "/")
@@ -331,7 +435,7 @@ print(h["code"], h["body"])
 print(strip(r["out"]))
 x = [r["out"], h["body"]]
 print(x)
-''', lambda: "200 HELLO\nhello\n[hello\n, HELLO]\n")
+''', _glue_keep_expected)
 
 
 case("syntax_new", """
@@ -350,11 +454,13 @@ print("ok")
 """, lambda: "\n".join(["1024 27 512 1", "0",
     "True True False True", "7 9", "ok"]) + "\n")
 
-case("hw_files", r'''
-fd = dev_open("/tmp/larkfly_hw_test.txt", "w")
+_HW_FILE = "/tmp/larkfly_hw_test.txt" if not WIN else _win_path("larkfly_hw_test.txt")
+_HW_MISSING = "/tmp/no_such_zz_larkfly" if not WIN else _win_path("no_such_zz_larkfly")
+_HW_FILES_SRC = r'''
+fd = dev_open(@@HW_FILE@@, "w")
 print(dev_write(fd, "ABCDE"))
 dev_close(fd)
-fd = dev_open("/tmp/larkfly_hw_test.txt", "rw")
+fd = dev_open(@@HW_FILE@@, "rw")
 m = dev_mmap(fd, 0, 4096)
 print("map:", m != None)
 if m != None:
@@ -364,11 +470,13 @@ if m != None:
     poke32(m, 0, 1145258586)
     print("word:", peek32(m, 0))
 dev_close(fd)
-fd = dev_open("/tmp/larkfly_hw_test.txt", "r")
+fd = dev_open(@@HW_FILE@@, "r")
 print("seek:", dev_seek(fd, 0), "read:", dev_read(fd, 3))
 dev_close(fd)
-print("missing:", dev_open("/tmp/no_such_zz_larkfly", "r"))
-''', lambda: "\n".join(["5", "map: True", "65 66", "byte: 90", "word: 1145258586",
+print("missing:", dev_open(@@HW_MISSING@@, "r"))
+'''.replace("@@HW_FILE@@", _lark_string(_HW_FILE)).replace(
+    "@@HW_MISSING@@", _lark_string(_HW_MISSING))
+case("hw_files", _HW_FILES_SRC, lambda: "\n".join(["5", "map: True", "65 66", "byte: 90", "word: 1145258586",
     "seek: 0 read: ZBC", "missing: None"]) + "\n")
 
 case("net_server", """
@@ -440,7 +548,7 @@ s = "Larkfly!"
 print(s[1:4], s[:2], s[-1:], s[9:12])
 n = 2
 print(a[n:n+2], s[n:])
-""", lambda: "[2, 3] [1, 2] [4, 5] [4, 5] [] []\nark La ! \n[3, 4] rk!\n")
+""", lambda: "[2, 3] [1, 2] [4, 5] [4, 5] [] []\nark La ! \n[3, 4] rkfly!\n")
 
 case("heap_reset", """
 m = heap_used()
@@ -967,12 +1075,15 @@ def start_partner(name):
 def main():
     start_net_servers()
     tmp = tempfile.mkdtemp(prefix="larkflytest_")
+    if WIN:
+        atexit.register(shutil.rmtree, tmp, ignore_errors=True)
+    print(f"target={TARGET} tmp={tmp}" + (f" larktmp={LARK_TMP}" if WIN else ""))
     passed = failed = 0
     for name, src, oracle, argv in CASES:
         start_partner(name)
-        path = os.path.join(tmp, name)
+        path = os.path.join(tmp, name + (".exe" if WIN else ""))
         try:
-            elf = compile_source(src)
+            elf = compile_target(src)
         except Exception as exc:
             print(f"FAIL {name}: compile error: {exc}")
             failed += 1
@@ -992,9 +1103,9 @@ def main():
             print("  actual  :", r.stdout[:300], r.stderr[:200])
             failed += 1
     for name, src, needle in ERROR_CASES:
-        path = os.path.join(tmp, name)
+        path = os.path.join(tmp, name + (".exe" if WIN else ""))
         with open(path, "wb") as f:
-            f.write(compile_source(src))
+            f.write(compile_target(src))
         os.chmod(path, 0o755)
         r = subprocess.run([path], capture_output=True, timeout=10)
         if r.returncode == 1 and needle in r.stderr:
@@ -1005,7 +1116,7 @@ def main():
             failed += 1
     for name, src, needle in COMPILE_ERROR_CASES:
         try:
-            compile_source(src)
+            compile_target(src)
         except (CompileError, LarkflyError) as exc:
             if needle in str(exc):
                 print(f"PASS {name} (compile diagnostic)")

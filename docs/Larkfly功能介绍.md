@@ -13,9 +13,9 @@
 
 | | |
 |---|---|
-| 生成的文件 | 大约 **39–43 KB**（装了小数档再多约 0.8 KB）（一个普通网页图片都比它大） |
-| 运行需要什么 | **什么都不需要**：不装 Python、不装库、不连动态链接（`run()` 会叫系统自带的 `sh`，那属于功能本身） |
-| 跑得多快 | 算递归约是 Python 的 **11.4 倍**，纯循环约 **44.1 倍**（单机实测，会随机器负载波动） |
+| 生成的文件 | Linux 约 **39–43 KB**、Windows PE64 约 **78.5–82 KB**（装了小数档再多约 0.8 KB / 0.5 KB）（一个普通网页图片都比它大） |
+| 运行需要什么 | **什么都不需要**：不装 Python、不装库、不连动态链接（`run()` 会叫系统自带的 `/bin/sh` 或 `cmd.exe`，那属于功能本身） |
+| 跑得多快 | 算递归约是 Python 的 **11.4 倍**，纯循环约 **44.1 倍**（Linux 目标单机实测，会随机器负载波动） |
 
 它最适合写**几十行的小工具**：读文件、跑个命令、把结果整理一下、存回去；顺手还能探探本地网络服务。
 
@@ -90,7 +90,7 @@
 |---|---|
 | `args()` | 命令行参数，攒成一排（第 0 个是程序自己名字） |
 | `env("HOME")` | 看环境变量，没有给 `None` |
-| `run("命令")` | 交给系统跑 → 字典 `{"out": 屏幕输出, "code": 退出码}` |
+| `run("命令")` | Linux 交给 `/bin/sh`、Windows 交给 `cmd.exe /c` 跑 → 字典 `{"out": 屏幕输出, "code": 退出码}`；Windows 上 stdout 与 stderr 合并进 `out` |
 | `exit(数字)` | 带退出码结束 |
 | `stdin()` | 把管道喂进来的全读成一段文字 |
 | `exists(路径)` | 文件在不在 |
@@ -102,7 +102,7 @@
 | `time()` | 现在的秒数 |
 | `sleep(毫秒)` | 歇一会儿（**毫秒**，一秒写 `1000`） |
 
-`run` 是直接用系统的 `pipe + fork + execve + wait4` 那套底层动作拼出来的，没借任何第三方库。它返回的字典正好是判断命令成败的把手：
+Linux 上 `run` 是直接用系统的 `pipe + fork + execve + wait4` 那套底层动作拼出来的，没借任何第三方库；Windows 上改用 `CreateProcessA` + 管道，命令经 `%ComSpec% /c`（缺省 `cmd.exe`）执行，stderr 与 stdout 一起进 `out`。它返回的字典正好是判断命令成败的把手：
 
 ```python
 r = run("grep -c error /tmp/log.txt")
@@ -110,9 +110,11 @@ if r["code"] == 0:
     print(strip(r["out"]))
 ```
 
-**一个坑**：`run` 靠"对方把话说完了没有"判断结束。起后台服务时要重定向输出、用文件记进程号、最后按号关掉；别用 `pkill -f`，会误伤调用它的那层。
+这段是 Linux 写法。Windows 上把路径换成 `C:/...`，命令换成 cmd 写法（例如用 `find /c /v "" C:/tmp/log.txt` 数行，或用 `findstr /c:"error" C:/tmp/log.txt` 后自己数）；`examples/*.larkfly` 里的 `/tmp`、`wc`、`grep`、`;` 与后台 `&` 也是 Linux 写法，Windows 目标能编译它们，但要运行时需按 cmd 改写。`env()` 在 Windows 上对缺失或空值都返回 `None`（Linux 上空值返回 `""`）。
 
-端到端例子 `examples/pipeline.larkfly`：写文件 → 读文件 → 按行切 → 字典计数 → 调 `wc` 拿输出和退出码 → 拼汇总 → 落盘 → 读回 → 看 argv → 大小写转换。
+**一个坑**（Linux）：`run` 靠"对方把话说完了没有"判断结束。起后台服务时要重定向输出、用文件记进程号、最后按号关掉；别用 `pkill -f`，会误伤调用它的那层。Windows 版 `run()` 用 `CreateProcessA` 等待子进程结束，命令语法与引号规则按 cmd 来。
+
+端到端例子 `examples/pipeline.larkfly`：写文件 → 读文件 → 按行切 → 字典计数 → 调 `wc` 拿输出和退出码 → 拼汇总 → 落盘 → 读回 → 看 argv → 大小写转换。（Linux 写法；Windows 上把 `wc -l` 换成 `find /c /v ""`、路径换成 `C:/...`。）
 
 ---
 
@@ -127,7 +129,7 @@ if r["code"] == 0:
 | `tcp_close(线头)` | 挂断 |
 | `dns(名字, 服务器, 端口)` | 问名字对应哪个 IP，回 `1.2.3.4` 这种 |
 
-地址那一栏能直接写点分 IP，写名字时会自己去问（会读 `/etc/resolv.conf` 里第一个 `nameserver`）。DNS 查询报文是自己一个字节一个字节拼出来、应答也是自己拆的。
+地址那一栏能直接写点分 IP，写名字时会自己去问（Linux 上会读 `/etc/resolv.conf` 里第一个 `nameserver`；Windows 上读不到它，隐式解析实际不可用，跨平台请用 IP 字面量或显式 `dns(名字, 服务器, 端口)`）。DNS 查询报文是自己一个字节一个字节拼出来、应答也是自己拆的。Windows 上 TCP/UDP 由 Winsock 实现，`set_timeout` 的毫秒值会换算成 Windows 的超时设置。
 
 **边界**：只有明文 HTTP/1.0，**没有 https**；没有重试、跳转、压缩、分块；所有网络动作默认阻塞等待（收发超时用 `set_timeout`，见五点八）；DNS 只问一次 A 记录。够探本地服务，不够刷网站。
 
@@ -137,7 +139,7 @@ if r["code"] == 0:
 
 ## 五点五、硬件：柜台上能递的条子都能递
 
-Linux 里设备就是文件，所以"碰硬件"没那么玄：
+Linux 里设备就是文件，所以"碰硬件"没那么玄（Windows 目标对普通文件也支持同样的 `dev_open`/读写/`dev_seek`/`dev_mmap`；端口 I/O 与 `dev_ioctl` 在 Windows 上不支持）：
 
 | 写法 | 大白话 |
 |---|---|
@@ -148,11 +150,11 @@ Linux 里设备就是文件，所以"碰硬件"没那么玄：
 | `dev_mmap(fd, 偏移, 大小)` | 把一块直接贴进程序能看的地址，返回地址数字 |
 | `peek(addr, off)` / `poke(addr, off, 值)` | 读/写一个字节 |
 | `peek32(addr, off)` / `poke32(addr, off, 值)` | 读/写一个四字节的字 |
-| `port_access(起始, 个数)` / `port_in` / `port_out` | 老的端口指令，**要管理员权限** |
+| `port_access(起始, 个数)` / `port_in` / `port_out` | 老的端口指令，**仅 Linux**，且**要管理员权限**；Windows 目标不支持 |
 
-`dev_mmap` 遇到只读文件会自动降级成只读映射；想 `poke` 请用 `"rw"` 打开。示例 `examples/device.larkfly` 是完整的自包含演示。
+`dev_mmap` 遇到只读文件会自动降级成只读映射；想 `poke` 请用 `"rw"` 打开。示例 `examples/device.larkfly` 是完整的自包含演示（Linux 路径；Windows 上把 `/tmp/...` 换成 `C:/...`）。Windows 上 `dev_mmap` 用 `CreateFileMappingA`+`MapViewOfFile`：文件偏移需 64 KiB 对齐、映射长度超过文件时只到 EOF，写回在 `dev_close`/进程退出时完成；`dev_ioctl` 返回 `-ENOTTY`。
 
-**边界**：普通程序仍站在柜台外——端口指令要 root，中断、随便摸物理页、给自己提权都不行。要真做那些，得换身份或重写开机那段，属于另一个项目。
+**边界**：普通程序仍站在柜台外——Linux 上端口指令要 root，Windows 上端口 I/O 直接不支持；中断、随便摸物理页、给自己提权都不行。要真做那些，得换身份或重写开机那段，属于另一个项目。
 
 ## 五点八、网络补齐的部分
 
@@ -205,7 +207,7 @@ Linux 里设备就是文件，所以"碰硬件"没那么玄：
 
 **硬件**：`dev_open`、`dev_read`、`dev_write`、`dev_close`、`dev_seek`、`dev_ioctl`、`dev_mmap`、`peek`、`poke`、`peek32`、`poke32`、`port_access`、`port_in`、`port_out`
 
-**语法**：`--flavor auto/compat/float`、`--tags`、`try`/`except`、`assert`、定点小数、切片、缩进分块、`def`/`return`、`if`/`elif`/`else`、`while`、`for-in`、`break`/`continue`/`pass`、增强赋值 `+= -= *= /=`、列表与字典字面量、下标读写、推导式、`and`/`or`/`not`、`in`/`not in`、`True`/`False`/`None`
+**语法**：`--target auto|linux|windows`、`--flavor auto/compat/float`、`--tags`、`try`/`except`、`assert`、定点小数、切片、缩进分块、`def`/`return`、`if`/`elif`/`else`、`while`、`for-in`、`break`/`continue`/`pass`、增强赋值 `+= -= *= /=`、列表与字典字面量、下标读写、推导式、`and`/`or`/`not`、`in`/`not in`、`True`/`False`/`None`
 
 ---
 
@@ -218,7 +220,7 @@ python3 larkflyc.py examples/hello.larkfly -o h0 --tags   # int, ptr, bool, none
 python3 larkflyc.py examples/fixed.larkfly -o h1 --tags   # ... , fixed
 ```
 
-`--flavor compat` 完全禁掉小数档（见到小数就编译报错），`--flavor float` 强制装档。实测同一份 `hello.larkfly`：不装 40032 字节、强装 40848 字节，运行时间无差别。**同一份源码，换一句命令就发成不同档**——这是"取舍由发行者决定"的一个真实落地，不碰值模型的根。
+`--flavor compat` 完全禁掉小数档（见到小数就编译报错），`--flavor float` 强制装档。实测同一份 `hello.larkfly`：Linux 目标不装 40064 字节、强装 40880 字节；Windows 目标不装 80384 字节、强装 80896 字节；运行时间无差别。**同一份源码，换一句命令就发成不同档**——这是"取舍由发行者决定"的一个真实落地，不碰值模型的根。
 
 ## 七点五、速度与优化（实话版）
 
@@ -237,7 +239,7 @@ python3 larkflyc.py examples/fixed.larkfly -o h1 --tags   # ... , fixed
 - 结构的字典整体相等比较、字典顺序保证、切片步长 `a[::2]`
 - 用 `def` 重定义内建函数名（内建名是保留名；普通变量仍可用内建名）、未定义变量（编译期带行号报错）
 - https / TLS、DNS 重试、HTTP 跳转与压缩（**有** `set_timeout` 控制收发等待）
-- Windows、macOS、非 x86-64 芯片
+- macOS、非 x86-64 芯片；Windows 目标另有端口 I/O、`dev_ioctl`、ANSI 代码页、`run()` 走 cmd 等限制（见 README「已知限制」）
 
 编译期错误（整数/定点字面量越界、未定义变量、用 `def` 重定义内建名、函数名拼错、参数个数不对）**带行号**；运行时错误（除零、类型不对、下标越界、堆用光、整数溢出）默认是 stderr 一句短话 + 退出码 1，也可以被 `try/except` 接住。
 
@@ -270,10 +272,18 @@ python3 larkflyc.py examples/fixed.larkfly -o h1 --tags   # ... , fixed
 ## 十、想自己验一验
 
 ```bash
+# Linux
 python3 larkflyc.py examples/hello.larkfly -o hello --run --size   # 翻一个跑一个
-python3 tests/run_tests.py                                    # 80 项，需要 Linux x86-64
-python3 tests/test_asm.py                                     # 编码器/ELF 单元测试：固定断言任何平台；往返需 capstone，缺失自动跳过
+python3 tests/run_tests.py                                    # 80 项，Linux 上编 ELF 原生跑
+python3 tests/test_asm.py                                     # 编码器/ELF 单元测试：固定断言任何平台（ELF 检查固定 target="linux"）；往返需 capstone，缺失自动跳过
 python3 benchmarks/bench.py                                   # 跟 Python / C 比个快慢
 ```
 
-`tests/run_tests.py` 共 80 条：58 条把小程序真的翻成可执行文件、真的跑起来，再把输出和 Python 写的标准答案一个字节一个字节比；10 条核对运行期诊断（stderr 与退出码 1），12 条核对编译期诊断文案。里面有专门盯着"用户结果不能被误回收"的用例，自带假 DNS / 假网页 / 假 TCP 客户端 / 假 UDP 发送方，还有自己当服务端、设备文件读写、错误可捕获、`try/except` 传播与控制流、切片、跳转跟随、堆刻度、定点小数与整数溢出边界、多参数调用与实参求值顺序、寄存器驻留安全、`dict_stress`（200 键字典的插入、删一半、再查与重插）等用例，**不依赖外网、不需要管理员权限**。整套回归需要 Linux x86-64；`tests/test_asm.py` 的 133 条固定断言是纯 Python 的编码器/ELF 单元测试，任何平台都能跑。79,956 组编码往返组合需要 `capstone`（`pip install -r requirements-dev.txt`，CI 已安装），缺失时自动跳过。
+```powershell
+# Windows（PowerShell / cmd）
+python larkflyc.py examples\hello.larkfly --target windows -o hello.exe --run --size
+python tests\run_tests.py                                    # 80 项，编译成 .exe 原生跑
+python tests\test_asm.py
+```
+
+`tests/run_tests.py` 共 80 条：58 条把小程序真的翻成可执行文件、真的跑起来，再把输出和 Python 写的标准答案一个字节一个字节比；10 条核对运行期诊断（stderr 与退出码 1），12 条核对编译期诊断文案。里面有专门盯着"用户结果不能被误回收"的用例，自带假 DNS / 假网页 / 假 TCP 客户端 / 假 UDP 发送方，还有自己当服务端、设备文件读写、错误可捕获、`try/except` 传播与控制流、切片、跳转跟随、堆刻度、定点小数与整数溢出边界、多参数调用与实参求值顺序、寄存器驻留安全、`dict_stress`（200 键字典的插入、删一半、再查与重插）等用例，**不依赖外网、不需要管理员权限**。整套回归在两个平台各自原生跑（Linux 上 ELF，Windows 上 `.exe`）；**Windows 目标 80/80 原生通过**，**Linux 目标 91 项编译产物 sha256 与 v1.0 基线逐字节一致**（此前在 Linux/用户态模拟器下验证过；本版没有在真实 Linux x86-64 上重跑回归）。`tests/test_asm.py` 的 133 条固定断言是纯 Python 的编码器/ELF 单元测试，任何平台都能跑；检查 ELF 产物时固定用 `target="linux"`。79,956 组编码往返组合需要 `capstone`（`pip install -r requirements-dev.txt`，CI 已安装），缺失时自动跳过。

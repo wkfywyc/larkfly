@@ -4,6 +4,7 @@ Larkfly backend: AST -> x86-64 machine code (direct emission, no IR text step).
 
 import os
 import struct
+import sys
 
 from .asm import *
 from .frontend import *
@@ -401,10 +402,12 @@ def fold(e):
 
 
 class Compiler:
-    def __init__(self, tree, features=frozenset()):
+    def __init__(self, tree, features=frozenset(), target="linux"):
         self.tree = tree
         self.features = features
-        self.a = Asm()
+        self.target = _resolve_target(target)
+        header = PE_HEADER_SIZE if self.target == "windows" else CODE_START
+        self.a = Asm(header_size=header, target=self.target)
         self.funcs = {}
         self.main_stmts = []
         for s in tree:
@@ -540,12 +543,14 @@ class Compiler:
         # register residents are safe.
         self.use_residents = not (contains_try(self.main_stmts)
                                   or any(contains_try(fn.body) for fn in self.funcs.values()))
-        emit_runtime(a, self.features)
+        emit_runtime(a, self.features, target=self.target)
         for name, fn in self.funcs.items():
             self.emit_function(fn)
         self.emit_main()
-        emit_std_data(a, self.features)
+        emit_std_data(a, self.features, target=self.target)
         self.emit_strings()
+        if self.target == "windows":
+            return a.pe("_start")
         return a.elf("_start")
 
     def prologue(self, frame, body):
@@ -1479,15 +1484,24 @@ def program_features(tree, flavor="auto"):
     return frozenset(found)
 
 
-def compile_source(src, flavor="auto"):
+def _resolve_target(target):
+    """None means the host platform; only "linux" and "windows" are valid."""
+    if target is None:
+        target = "windows" if sys.platform == "win32" else "linux"
+    if target not in ("linux", "windows"):
+        raise CompileError("unknown target %r (expected 'linux' or 'windows')" % (target,))
+    return target
+
+
+def compile_source(src, flavor="auto", target=None):
     tree = parse(src)
-    return Compiler(tree, program_features(tree, flavor)).compile()
+    return Compiler(tree, program_features(tree, flavor), target=target).compile()
 
 
-def compile_with_report(src, flavor="auto"):
+def compile_with_report(src, flavor="auto", target=None):
     tree = parse(src)
     features = program_features(tree, flavor)
-    return Compiler(tree, features).compile(), sorted(features)
+    return Compiler(tree, features, target=target).compile(), sorted(features)
 
 
 def compile_file(src_path, out_path):

@@ -16,16 +16,22 @@
 
 你需要什么：
 
-- 一台 Linux 64 位机器
+- 一台 Linux x86-64 或 Windows x64 机器
 - 电脑上有 Python 3（**只有翻译的时候用**，翻完的程序不需要它）
 
-怎么跑（在项目根目录下）：
+怎么跑（在项目根目录下；下面是 Linux 示例）：
 
 ```bash
 python3 larkflyc.py examples/hello.larkfly -o hello --run --size
 ```
 
-`-o hello` 是给生成的文件起名字；`--run` 是翻完立刻跑给你看；`--size` 是告诉你这个文件多大。不加 `--run` 也行，之后直接 `./hello` 就能跑。
+Windows 上（PowerShell 或 cmd；Windows 宿主上 `--target` 默认就是 `windows`，可省略）：
+
+```powershell
+python larkflyc.py examples\hello.larkfly --target windows -o hello.exe --run --size
+```
+
+`-o hello` 是给生成的文件起名字（Windows 目标会给没有扩展名的输出自动补 `.exe`）；`--run` 是翻完立刻跑给你看；`--size` 是告诉你这个文件多大。不加 `--run` 也行，Linux 上之后直接 `./hello` 就能跑，Windows 上运行 `hello.exe` 即可。`--target` 可选 `linux` 或 `windows`（默认 `auto` = 宿主平台）；纯 Python 编译器可以在任一平台交叉产出另一种格式，但 **Windows 产物只能在 Windows 上运行，Linux 产物只能在 Linux x86-64 上运行**。
 
 **第一课要记住的只有一句**：`.larkfly` 是给你看的，`hello` 那种没扩展名的文件是给电脑看的。
 
@@ -306,6 +312,8 @@ hello
 True None
 ```
 
+这组代码与输出是 Linux 写法（`/tmp`、`env("HOME")`、`/etc/hostname`、`echo hello`）。Windows 上把路径换成 `C:/...`（例如 `write("C:/tmp/t.txt", "hi\n")`），`run()` 用 cmd 命令（如 `run("dir")`、`run("echo hello")`），`env()` 的变量名换成 Windows 环境变量（如 `USERPROFILE`），`/etc/hostname` 换成实际存在的 `C:/...` 文件；Windows 上 `run()` 的 `out` 会同时包含 stdout 与 stderr，并保留 `\r\n`。
+
 逐个说：
 
 | 写法 | 大白话 |
@@ -322,7 +330,7 @@ True None
 | `time()` | 现在的秒数（一个很大的整数） |
 | `sleep(毫秒)` | 歇一会儿，**单位是毫秒**，不是秒 |
 | `exit(数字)` | 带着退出码结束 |
-| `run("命令")` | 交给系统 `sh` 跑，回一个字典：`out` 是屏幕输出，`code` 是退出码 |
+| `run("命令")` | Linux 交给 `/bin/sh` 跑；Windows 交给 `%ComSpec% /c`（缺省 `cmd.exe`）跑。回一个字典：`out` 是屏幕输出（Windows 上 stdout 与 stderr 合并），`code` 是退出码 |
 
 `run` 最常用，比如判断一条命令成没成：
 
@@ -332,7 +340,9 @@ if r["code"] == 0:
     print("errors:", strip(r["out"]))
 ```
 
-**`run` 的一个坑**：它靠"对方把话说完了没有"来判断命令结束。所以起后台服务时必须把输出挪走，并且用文件记下进程号，最后按号关掉——别用 `pkill -f`，那会连叫它的那层一起误伤。正确写法见 `examples/net.larkfly`。
+这段命令是 Linux 写法。Windows 上换成 cmd 的等价写法，例如用 `find /c /v "" C:/tmp/log.txt` 数行，或用 `findstr /c:"error" C:/tmp/log.txt` 后再用 `lines`/`strip` 自己数；输出格式与 `grep -c` 不同。
+
+**`run` 的一个坑**（Linux）：它靠"对方把话说完了没有"来判断命令结束。所以起后台服务时必须把输出挪走，并且用文件记下进程号，最后按号关掉——别用 `pkill -f`，那会连叫它的那层一起误伤。正确写法见 `examples/net.larkfly`。Windows 版 `run()` 用 `CreateProcessA` 等待子进程结束，命令语法与引号规则按 cmd 来。
 
 ---
 
@@ -518,11 +528,13 @@ dev_close(f)
 65 1145258561
 ```
 
+Windows 上把 `/tmp/demo.txt` 换成 `C:/...` 路径即可（`dev_open` 等由 Win32 API 实现）；端口 I/O 与 `dev_ioctl` 在 Windows 上不支持，见下。
+
 - `dev_open(路径, 模式)`：模式是 `"r"` / `"w"` / `"rw"` / `"a"`，给你一个"线头"（叫 fd 的整数），失败给 `None`。
-- `dev_read(线头, 几个字节)` / `dev_write(线头, 文字)` / `dev_close` / `dev_seek`：跟普通文件一模一样，因为 Linux 里**设备就是文件**。GPIO、串口、传感器很多都能这么读写。
-- `dev_ioctl(线头, 命令号, 参数)`：跟设备驱动"说暗号"的那个口子。
-- `dev_mmap(线头, 偏移, 大小)`：把设备或文件的一块直接贴进程序能看的地址，返回地址数字；再用 `peek` / `peek32` 读、`poke` / `poke32` 写。只读文件会自动降级成只读映射，要写请用 `"rw"` 打开。
-- `port_access(起始, 个数)` / `port_in(端口)` / `port_out(端口, 值)`：老的端口指令，**要管理员权限**，普通账号第一步就返回 `False`。
+- `dev_read(线头, 几个字节)` / `dev_write(线头, 文字)` / `dev_close` / `dev_seek`：跟普通文件一模一样，因为 Linux 里**设备就是文件**。GPIO、串口、传感器很多都能这么读写。Windows 目标也能对普通文件做同样的读写与 mmap，但 `port_in` 等端口 I/O 不可用。
+- `dev_ioctl(线头, 命令号, 参数)`：跟设备驱动"说暗号"的那个口子。**Windows 目标不支持**，调用返回 `-ENOTTY`（Linux 上保留）。
+- `dev_mmap(线头, 偏移, 大小)`：把设备或文件的一块直接贴进程序能看的地址，返回地址数字；再用 `peek` / `peek32` 读、`poke` / `poke32` 写。只读文件会自动降级成只读映射，要写请用 `"rw"` 打开。Windows 上文件偏移需 64 KiB 对齐、映射长度超过文件时只映射到 EOF，写回在 `dev_close`/进程退出时完成。
+- `port_access(起始, 个数)` / `port_in(端口)` / `port_out(端口, 值)`：老的端口指令。**仅 Linux**，且要管理员权限，普通账号第一步就返回 `False`；**Windows 目标不支持**：`port_access` 恒 `False`、`port_in` 恒 `0`、`port_out` 无操作。
 
 ### 网络：从"客户端"补到"两头都能站"
 
@@ -651,7 +663,7 @@ python3 larkflyc.py examples/fixed.larkfly -o h1 --tags
 | `--flavor compat` | 只认老四档，见到小数直接编译报错；产物最小 |
 | `--flavor float` | 不管用没用都把小数格子装上 |
 
-实测 `hello.larkfly` 不装格子 40032 字节、强装 40848 字节——**多 816 字节就是那些分支和小例程**，跑起来的时间没差别。这就是"没人用的东西一分钱不花"。
+实测 `hello.larkfly`：Linux 目标不装格子 40064 字节、强装 40880 字节（**多 816 字节**）；Windows 目标不装 80384 字节、强装 80896 字节（**多 512 字节**）。多出来的是那些分支和小例程，跑起来的时间没差别。这就是"没人用的东西一分钱不花"。
 
 ### 小数怎么写
 
@@ -709,10 +721,20 @@ peek poke peek32 poke32 port_access port_in port_out
 命令速查：
 
 ```bash
-python3 larkflyc.py 源文件.larkfly -o 输出名 [--run] [--size]   # 翻译
-python3 tests/run_tests.py                                # 自己验一遍（80 项，需要 Linux x86-64）
-python3 tests/test_asm.py                                 # 编码器/ELF 单元测试（固定断言任何平台；往返 79,956 组需 capstone，缺失自动跳过）
+# Linux
+python3 larkflyc.py 源文件.larkfly -o 输出名 [--target auto|linux|windows] [--run] [--size]   # 翻译
+python3 tests/run_tests.py                                # 自己验一遍（80 项，Linux 上编 ELF 原生跑）
+python3 tests/test_asm.py                                 # 编码器/ELF 单元测试（固定断言任何平台；ELF 检查固定 target="linux"；往返 79,956 组需 capstone，缺失自动跳过）
 python3 benchmarks/bench.py                               # 跟 Python 比个快慢
 ```
+
+```powershell
+# Windows（--target 默认就是 windows，可省略）
+python larkflyc.py 源文件.larkfly --target windows -o 输出名.exe [--run] [--size]
+python tests\run_tests.py                                 # 80 项，编译成 .exe 原生跑
+python tests\test_asm.py
+```
+
+Windows 目标下 80 项回归原生通过；Linux 目标 91 项编译产物的 sha256 与 v1.0 基线逐字节一致（本版没有在真实 Linux x86-64 上重跑回归）。
 
 想看更细的功能清单 → [功能介绍](Larkfly功能介绍.md)；想看胶水套路与内部说明 → [GLUE 指南](GLUE.md)；想看整体手册 → [README](../README.md)。

@@ -126,8 +126,17 @@ def _check_int_range(a, reg, scratch):
     a.jcc(NE, "rt:err_ovf")
 
 
-def emit_runtime(a, features=frozenset()):
+def emit_runtime(a, features=frozenset(), target="linux"):
     FIX = "fixed" in features
+    # Windows has no Linux syscall instruction / initial Linux stack layout; the
+    # OS boundary routines below switch to Win32 API implementations emitted by
+    # winrt.py, while every language-level routine stays byte-for-byte shared.
+    WIN = target == "windows"
+    if WIN:
+        try:
+            from . import winrt
+        except ImportError:            # pragma: no cover - imported as a script
+            import winrt
     # ------------------------------------------------------------ syscalls
     a.label("rt:write")                 # rsi=buf, rdx=len
     a.mov_ri(RAX, 1)                   # SYS_write
@@ -2296,58 +2305,65 @@ def emit_runtime(a, features=frozenset()):
     a.syscall()
 
     a.label("rt:args")                  # -> list of argv strings
-    load_global(a, R12, "d:argc")
-    load_global(a, R13, "d:argv")
-    _push(a, R12, R13)
-    a.mov_rr(RDI, R12)
-    a.call("rt:make_list")
-    _pop(a, R12, R13)
-    a.mov_rr(R14, RAX); a.and_ri(R14, -8)
-    a.mov_mr(R14, 8, R12)
-    a.mov_rm(R15, R14, 24)
-    a.xor_rr(R8, R8)
-    a.label("rt:args.loop")
-    a.cmp_rr(R8, R12); a.jcc(GE, "rt:args.done")
-    _push(a, R12, R13, R14, R15, R8)
-    a.mov_rs(RDI, R13, R8, 8)
-    a.call("rt:cstr_to_str")
-    _pop(a, R12, R13, R14, R15, R8)
-    a.mov_sr(R15, R8, RAX, 8)
-    a.add_ri(R8, 1); a.jmp("rt:args.loop")
-    a.label("rt:args.done")
-    a.mov_rr(RAX, R14); a.or_ri(RAX, 1); a.ret()
+    if WIN:
+        # Windows has no argv/envp on the entry stack: parse GetCommandLineA.
+        a.jmp("rt:win_args")
+    else:
+        load_global(a, R12, "d:argc")
+        load_global(a, R13, "d:argv")
+        _push(a, R12, R13)
+        a.mov_rr(RDI, R12)
+        a.call("rt:make_list")
+        _pop(a, R12, R13)
+        a.mov_rr(R14, RAX); a.and_ri(R14, -8)
+        a.mov_mr(R14, 8, R12)
+        a.mov_rm(R15, R14, 24)
+        a.xor_rr(R8, R8)
+        a.label("rt:args.loop")
+        a.cmp_rr(R8, R12); a.jcc(GE, "rt:args.done")
+        _push(a, R12, R13, R14, R15, R8)
+        a.mov_rs(RDI, R13, R8, 8)
+        a.call("rt:cstr_to_str")
+        _pop(a, R12, R13, R14, R15, R8)
+        a.mov_sr(R15, R8, RAX, 8)
+        a.add_ri(R8, 1); a.jmp("rt:args.loop")
+        a.label("rt:args.done")
+        a.mov_rr(RAX, R14); a.or_ri(RAX, 1); a.ret()
 
     a.label("rt:getenv")                # rdi=tagged name -> str or None
-    a.call("rt:to_cstr")
-    a.mov_rr(R12, RAX)                 # name cstr
-    _push(a, R12)
-    a.mov_rr(RDI, R12)
-    a.call("rt:cstrlen")
-    _pop(a, R12)
-    a.mov_rr(R14, RAX)                 # nlen
-    a.mov_ri_label(R13, "d:envp")
-    a.mov_rm(R13, R13, 0)
-    a.xor_rr(R8, R8)
-    a.label("rt:env.outer")
-    a.mov_rs(R15, R13, R8, 8)
-    a.cmp_ri(R15, 0); a.jcc(E, "rt:env.miss")
-    a.xor_rr(R9, R9)
-    a.label("rt:env.inner")
-    a.cmp_rr(R9, R14); a.jcc(GE, "rt:env.eq")
-    a.movzx8_rs(RAX, R12, R9)
-    a.movzx8_rs(RCX, R15, R9)
-    a.cmp_rr(RAX, RCX); a.jcc(NE, "rt:env.next")
-    a.add_ri(R9, 1); a.jmp("rt:env.inner")
-    a.label("rt:env.eq")
-    a.movzx8_rs(RAX, R15, R14)
-    a.cmp_ri(RAX, 61); a.jcc(NE, "rt:env.next")
-    a.mov_rr(RDI, R15); a.add_rr(RDI, R14); a.add_ri(RDI, 1)
-    a.call("rt:cstr_to_str")
-    a.ret()
-    a.label("rt:env.next")
-    a.add_ri(R8, 1); a.jmp("rt:env.outer")
-    a.label("rt:env.miss")
-    a.mov_ri(RAX, NONE); a.ret()
+    if WIN:
+        a.jmp("rt:win_getenv")
+    else:
+        a.call("rt:to_cstr")
+        a.mov_rr(R12, RAX)                 # name cstr
+        _push(a, R12)
+        a.mov_rr(RDI, R12)
+        a.call("rt:cstrlen")
+        _pop(a, R12)
+        a.mov_rr(R14, RAX)                 # nlen
+        a.mov_ri_label(R13, "d:envp")
+        a.mov_rm(R13, R13, 0)
+        a.xor_rr(R8, R8)
+        a.label("rt:env.outer")
+        a.mov_rs(R15, R13, R8, 8)
+        a.cmp_ri(R15, 0); a.jcc(E, "rt:env.miss")
+        a.xor_rr(R9, R9)
+        a.label("rt:env.inner")
+        a.cmp_rr(R9, R14); a.jcc(GE, "rt:env.eq")
+        a.movzx8_rs(RAX, R12, R9)
+        a.movzx8_rs(RCX, R15, R9)
+        a.cmp_rr(RAX, RCX); a.jcc(NE, "rt:env.next")
+        a.add_ri(R9, 1); a.jmp("rt:env.inner")
+        a.label("rt:env.eq")
+        a.movzx8_rs(RAX, R15, R14)
+        a.cmp_ri(RAX, 61); a.jcc(NE, "rt:env.next")
+        a.mov_rr(RDI, R15); a.add_rr(RDI, R14); a.add_ri(RDI, 1)
+        a.call("rt:cstr_to_str")
+        a.ret()
+        a.label("rt:env.next")
+        a.add_ri(R8, 1); a.jmp("rt:env.outer")
+        a.label("rt:env.miss")
+        a.mov_ri(RAX, NONE); a.ret()
 
     a.label("rt:read_file")             # rdi=tagged path -> str or None
     _push(a, RDI)
@@ -2426,76 +2442,81 @@ def emit_runtime(a, features=frozenset()):
 
     # -------------------------------------------------------------- run(cmd)
     a.label("rt:run")                   # rdi=tagged cmd -> dict{"out","code"}
-    a.call("rt:to_cstr")
-    a.mov_rr(R12, RAX)                 # cmd cstr
-    a.mov_ri(RDI, 32)
-    a.call("rt:alloc")
-    a.mov_rr(R13, RAX)                 # argv array
-    a.mov_ri_label(RAX, "d:c_sh");     a.mov_mr(R13, 0, RAX)
-    a.mov_ri_label(RAX, "d:c_dashc");  a.mov_mr(R13, 8, RAX)
-    a.mov_mr(R13, 16, R12)
-    a.mov_mi32(R13, 24, 0)
-    a.mov_ri_label(RDI, "d:pipefd")
-    a.mov_ri(RAX, 22)                  # SYS_pipe
-    a.syscall()
-    a.cmp_ri(RAX, -4095); a.jcc(AE, "rt:run.fail")
-    a.mov_ri(RAX, 57)                  # SYS_fork
-    a.syscall()
-    a.cmp_ri(RAX, 0); a.jcc(E, "rt:run.child")
-    a.mov_rr(R14, RAX)                 # pid
-    a.mov_ri_label(R15, "d:pipefd")
-    a.mov_rm(RDI, R15, 0); a.shr_ri(RDI, 32)
-    a.mov_ri(RAX, 3); a.syscall()      # close write end
-    a.mov_ri_label(RAX, "d:obj_empty"); a.or_ri(RAX, 1)
-    store_global(a, "d:scratch", RAX)
-    a.label("rt:run.read")
-    a.mov_rm(RDI, R15, 0); a.shl_ri(RDI, 32); a.shr_ri(RDI, 32)
-    a.mov_ri_label(RSI, "d:iobuf")
-    a.mov_ri(RDX, IOBUF_SIZE)
-    a.mov_ri(RAX, 0)
-    a.syscall()
-    a.mov_rr(R8, RAX)
-    a.cmp_ri(R8, 0); a.jcc(LE, "rt:run.readdone")
-    _push(a, R12, R13, R14, R15, R8)
-    a.mov_ri_label(RDI, "d:iobuf")
-    a.mov_rr(RSI, R8)
-    a.call("rt:str_from_buf")
-    a.mov_rr(RSI, RAX)
-    a.mov_ri_label(RDI, "d:scratch")
-    a.call("rt:acc_cat_own")
-    _pop(a, R12, R13, R14, R15, R8)
-    a.jmp("rt:run.read")
-    a.label("rt:run.readdone")
-    a.mov_rm(RDI, R15, 0); a.shl_ri(RDI, 32); a.shr_ri(RDI, 32)
-    a.mov_ri(RAX, 3); a.syscall()
-    a.mov_ri(RAX, 61)                  # SYS_wait4
-    a.mov_rr(RDI, R14)
-    a.mov_ri_label(RSI, "d:wstatus")
-    a.xor_rr(RDX, RDX); a.xor_rr(R10, R10)
-    a.syscall()
-    load_global(a, RAX, "d:wstatus")
-    a.shr_ri(RAX, 8); a.and_ri(RAX, 255); a.shl_ri(RAX, 3)
-    store_global(a, "d:run_code", RAX)
-    a.jmp("rt:run.build")
+    if WIN:
+        # CreateProcessA(cmd.exe /c <cmd>) with a stdout/stderr pipe: winrt.py.
+        a.jmp("rt:win_run")
+    else:
+        a.call("rt:to_cstr")
+        a.mov_rr(R12, RAX)                 # cmd cstr
+        a.mov_ri(RDI, 32)
+        a.call("rt:alloc")
+        a.mov_rr(R13, RAX)                 # argv array
+        a.mov_ri_label(RAX, "d:c_sh");     a.mov_mr(R13, 0, RAX)
+        a.mov_ri_label(RAX, "d:c_dashc");  a.mov_mr(R13, 8, RAX)
+        a.mov_mr(R13, 16, R12)
+        a.mov_mi32(R13, 24, 0)
+        a.mov_ri_label(RDI, "d:pipefd")
+        a.mov_ri(RAX, 22)                  # SYS_pipe
+        a.syscall()
+        a.cmp_ri(RAX, -4095); a.jcc(AE, "rt:run.fail")
+        a.mov_ri(RAX, 57)                  # SYS_fork
+        a.syscall()
+        a.cmp_ri(RAX, 0); a.jcc(E, "rt:run.child")
+        a.mov_rr(R14, RAX)                 # pid
+        a.mov_ri_label(R15, "d:pipefd")
+        a.mov_rm(RDI, R15, 0); a.shr_ri(RDI, 32)
+        a.mov_ri(RAX, 3); a.syscall()      # close write end
+        a.mov_ri_label(RAX, "d:obj_empty"); a.or_ri(RAX, 1)
+        store_global(a, "d:scratch", RAX)
+        a.label("rt:run.read")
+        a.mov_rm(RDI, R15, 0); a.shl_ri(RDI, 32); a.shr_ri(RDI, 32)
+        a.mov_ri_label(RSI, "d:iobuf")
+        a.mov_ri(RDX, IOBUF_SIZE)
+        a.mov_ri(RAX, 0)
+        a.syscall()
+        a.mov_rr(R8, RAX)
+        a.cmp_ri(R8, 0); a.jcc(LE, "rt:run.readdone")
+        _push(a, R12, R13, R14, R15, R8)
+        a.mov_ri_label(RDI, "d:iobuf")
+        a.mov_rr(RSI, R8)
+        a.call("rt:str_from_buf")
+        a.mov_rr(RSI, RAX)
+        a.mov_ri_label(RDI, "d:scratch")
+        a.call("rt:acc_cat_own")
+        _pop(a, R12, R13, R14, R15, R8)
+        a.jmp("rt:run.read")
+        a.label("rt:run.readdone")
+        a.mov_rm(RDI, R15, 0); a.shl_ri(RDI, 32); a.shr_ri(RDI, 32)
+        a.mov_ri(RAX, 3); a.syscall()
+        a.mov_ri(RAX, 61)                  # SYS_wait4
+        a.mov_rr(RDI, R14)
+        a.mov_ri_label(RSI, "d:wstatus")
+        a.xor_rr(RDX, RDX); a.xor_rr(R10, R10)
+        a.syscall()
+        load_global(a, RAX, "d:wstatus")
+        a.shr_ri(RAX, 8); a.and_ri(RAX, 255); a.shl_ri(RAX, 3)
+        store_global(a, "d:run_code", RAX)
+        a.jmp("rt:run.build")
     a.label("rt:run.fail")
     a.mov_ri_label(RAX, "d:obj_empty"); a.or_ri(RAX, 1)
     store_global(a, "d:scratch", RAX)
     a.mov_ri(RAX, -8)                  # tagged -1
     store_global(a, "d:run_code", RAX)
     a.jmp("rt:run.build")
-    a.label("rt:run.child")
-    a.mov_ri_label(R15, "d:pipefd")
-    a.mov_rm(RDI, R15, 0); a.shl_ri(RDI, 32); a.shr_ri(RDI, 32)
-    a.mov_ri(RAX, 3); a.syscall()      # close read end
-    a.mov_rm(RDI, R15, 0); a.shr_ri(RDI, 32)
-    a.mov_ri(RSI, 1); a.mov_ri(RAX, 33); a.syscall()   # dup2(write,1)
-    a.mov_rm(RDI, R15, 0); a.shr_ri(RDI, 32)
-    a.mov_ri(RAX, 3); a.syscall()
-    a.mov_ri_label(RDI, "d:c_binsh")
-    a.mov_rr(RSI, R13)
-    load_global(a, RDX, "d:envp")
-    a.mov_ri(RAX, 59); a.syscall()     # SYS_execve
-    a.mov_ri(RAX, 60); a.mov_ri(RDI, 127); a.syscall()
+    if not WIN:
+        a.label("rt:run.child")
+        a.mov_ri_label(R15, "d:pipefd")
+        a.mov_rm(RDI, R15, 0); a.shl_ri(RDI, 32); a.shr_ri(RDI, 32)
+        a.mov_ri(RAX, 3); a.syscall()      # close read end
+        a.mov_rm(RDI, R15, 0); a.shr_ri(RDI, 32)
+        a.mov_ri(RSI, 1); a.mov_ri(RAX, 33); a.syscall()   # dup2(write,1)
+        a.mov_rm(RDI, R15, 0); a.shr_ri(RDI, 32)
+        a.mov_ri(RAX, 3); a.syscall()
+        a.mov_ri_label(RDI, "d:c_binsh")
+        a.mov_rr(RSI, R13)
+        load_global(a, RDX, "d:envp")
+        a.mov_ri(RAX, 59); a.syscall()     # SYS_execve
+        a.mov_ri(RAX, 60); a.mov_ri(RDI, 127); a.syscall()
     a.label("rt:run.build")
     a.mov_ri(RDI, 4)
     a.call("rt:make_dict")
@@ -3347,26 +3368,37 @@ def emit_runtime(a, features=frozenset()):
 
     # x86 port I/O (needs ioperm privileges)
     a.label("rt:port_access")          # rdi=from, rsi=count -> bool
-    a.mov_rr(RDI, RDI); a.sar_ri(RDI, 3)
-    a.mov_rr(RSI, RSI); a.sar_ri(RSI, 3)
-    a.mov_ri(RDX, 1)
-    a.mov_ri(RAX, 173); a.syscall()    # SYS_ioperm
-    a.cmp_ri(RAX, 0); a.jcc(NE, "rt:pa.no")
-    a.mov_ri(RAX, TRUE); a.ret()
-    a.label("rt:pa.no")
-    a.mov_ri(RAX, FALSE); a.ret()
+    if WIN:
+        # Windows user mode cannot touch I/O ports: every probe fails, every
+        # read is 0 and every write is a no-op (no in/out instructions emitted).
+        a.mov_ri(RAX, FALSE); a.ret()
+    else:
+        a.mov_rr(RDI, RDI); a.sar_ri(RDI, 3)
+        a.mov_rr(RSI, RSI); a.sar_ri(RSI, 3)
+        a.mov_ri(RDX, 1)
+        a.mov_ri(RAX, 173); a.syscall()    # SYS_ioperm
+        a.cmp_ri(RAX, 0); a.jcc(NE, "rt:pa.no")
+        a.mov_ri(RAX, TRUE); a.ret()
+        a.label("rt:pa.no")
+        a.mov_ri(RAX, FALSE); a.ret()
 
     a.label("rt:port_in")              # rdi=port -> byte
-    a.mov_rr(RDX, RDI); a.sar_ri(RDX, 3)
-    a.xor_rr(RAX, RAX)
-    a.emit(0xEC)                       # in al, dx
-    a.shl_ri(RAX, 3); a.ret()
+    if WIN:
+        a.mov_ri(RAX, 0); a.ret()      # tagged 0
+    else:
+        a.mov_rr(RDX, RDI); a.sar_ri(RDX, 3)
+        a.xor_rr(RAX, RAX)
+        a.emit(0xEC)                       # in al, dx
+        a.shl_ri(RAX, 3); a.ret()
 
     a.label("rt:port_out")             # rdi=port, rsi=val -> NONE
-    a.mov_rr(RDX, RDI); a.sar_ri(RDX, 3)
-    a.mov_rr(RAX, RSI); a.sar_ri(RAX, 3)
-    a.emit(0xEE)                       # out dx, al
-    a.mov_ri(RAX, NONE); a.ret()
+    if WIN:
+        a.mov_ri(RAX, NONE); a.ret()
+    else:
+        a.mov_rr(RDX, RDI); a.sar_ri(RDX, 3)
+        a.mov_rr(RAX, RSI); a.sar_ri(RAX, 3)
+        a.emit(0xEE)                       # out dx, al
+        a.mov_ri(RAX, NONE); a.ret()
 
     # ============================================ network: server / UDP / timeouts
     a.label("rt:set_timeout")          # rdi=fd, rsi=ms -> bool
@@ -3880,16 +3912,25 @@ def emit_runtime(a, features=frozenset()):
         _pop(a, R12, R13, R14, R15, RBX, RCX, RDI)
         a.ret()
 
+    if WIN:
+        # Windows-specific routines: the Linux-syscall shim, args()/env()/run()
+        # implementations, and their static buffers (see winrt.py).
+        winrt.emit_win_syscall(a)
+        winrt.emit_win_routines(a)
+
     # ---------------------------------------------------------------- start
     a.label("_start")
-    # The kernel hands us argc/argv/envp on the initial stack.  Capture them
-    # before anything touches rsp, so args() / env() / run() can use them.
-    a.mov_rm(RAX, RSP, 0)              # argc
-    store_global(a, "d:argc", RAX)
-    a.mov_rr(RDX, RSP); a.add_ri(RDX, 8)
-    store_global(a, "d:argv", RDX)
-    a.mov_rr(R8, RAX); a.add_ri(R8, 2); a.shl_ri(R8, 3); a.add_rr(R8, RSP)
-    store_global(a, "d:envp", R8)
+    if not WIN:
+        # The kernel hands us argc/argv/envp on the initial stack.  Capture them
+        # before anything touches rsp, so args() / env() / run() can use them.
+        a.mov_rm(RAX, RSP, 0)              # argc
+        store_global(a, "d:argc", RAX)
+        a.mov_rr(RDX, RSP); a.add_ri(RDX, 8)
+        store_global(a, "d:argv", RDX)
+        a.mov_rr(R8, RAX); a.add_ri(R8, 2); a.shl_ri(R8, 3); a.add_rr(R8, RSP)
+        store_global(a, "d:envp", R8)
+    # (Windows: the entry stack has no Linux argc/argv/envp layout; args() and
+    # env() read GetCommandLineA / GetEnvironmentVariableA instead.)
     a.mov_ri(RAX, 9)                   # SYS_mmap
     a.xor_rr(RDI, RDI)
     a.mov_ri(RSI, HEAP_SIZE)
@@ -3911,8 +3952,13 @@ def emit_runtime(a, features=frozenset()):
     a.syscall()
 
 
-def emit_std_data(a, features=frozenset()):
-    """Emit fixed global cells, byte strings and static string objects."""
+def emit_std_data(a, features=frozenset(), target="linux"):
+    """Emit fixed global cells, byte strings and static string objects.
+
+    `target="windows"` additionally emits the Win32 static buffers and Win32
+    C strings used by winrt.py (appended after the shared data, so the Linux
+    image is unchanged byte for byte).
+    """
     a.align(8)
     a.label("d:heap_cur"); a.emit(b"\x00" * 8)
     a.label("d:heap_end"); a.emit(b"\x00" * 8)
@@ -3978,3 +4024,9 @@ def emit_std_data(a, features=frozenset()):
         a.emit(struct.pack("<QQQQ", TYPE_STR, len(b), len(b), start + OBJ_HDR))
         a.emit(b)
         a.align(8)
+    if target == "windows":
+        try:
+            from . import winrt
+        except ImportError:            # pragma: no cover - imported as a script
+            import winrt
+        winrt.emit_win_data(a)

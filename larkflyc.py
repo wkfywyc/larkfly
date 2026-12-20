@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""larkflyc -- the Larkfly compiler (source -> standalone ELF64 x86-64 machine code)."""
+"""larkflyc -- the Larkfly compiler (source -> standalone ELF64 / PE64 x86-64 executable)."""
 
 import argparse
 import os
@@ -13,9 +13,14 @@ from larkfly.frontend import LarkflyError              # noqa: E402
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Compile Larkfly source to a native ELF64 executable")
+    ap = argparse.ArgumentParser(
+        description="Compile Larkfly source to a native x86-64 executable: "
+                    "ELF64 on Linux, PE64 (.exe) on Windows")
     ap.add_argument("source", help="path to a .larkfly source file")
     ap.add_argument("-o", "--output", help="output executable path")
+    ap.add_argument("--target", choices=["auto", "linux", "windows"], default="auto",
+                    help="output format: auto=host platform (ELF64 on Linux, PE64 on Windows), "
+                         "linux=ELF64, windows=PE64")
     ap.add_argument("--run", action="store_true", help="execute the generated binary and show its output")
     ap.add_argument("--size", action="store_true", help="print the size of the generated binary")
     ap.add_argument("--flavor", choices=["auto", "compat", "float"], default="auto",
@@ -23,11 +28,22 @@ def main():
     ap.add_argument("--tags", action="store_true", help="print the optional value tags enabled for this program")
     args = ap.parse_args()
 
-    out = args.output or os.path.splitext(args.source)[0]
+    target = args.target
+    if target == "auto":
+        target = "windows" if sys.platform == "win32" else "linux"
+
+    out = args.output
+    if not out:
+        out = os.path.splitext(args.source)[0]
+        if target == "windows":
+            out += ".exe"
+    elif target == "windows" and not os.path.splitext(out)[1]:
+        out += ".exe"
+
     try:
         with open(args.source, "r", encoding="utf-8") as f:
             src = f.read()
-        elf, tags = compile_with_report(src, args.flavor)
+        image, tags = compile_with_report(src, args.flavor, target=target)
     except (LarkflyError, OSError) as exc:
         print("compile error: " + str(exc), file=sys.stderr)
         return 1
@@ -36,10 +52,10 @@ def main():
         return 1
 
     with open(out, "wb") as f:
-        f.write(elf)
+        f.write(image)
     os.chmod(out, 0o755)
     if args.size:
-        print(f"{out}: {len(elf)} bytes")
+        print(f"{out}: {len(image)} bytes")
     if args.tags:
         print(f"{out}: tags = int, ptr, bool, none" + ("".join(", " + t for t in tags)))
     if args.run:

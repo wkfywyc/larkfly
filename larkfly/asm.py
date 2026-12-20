@@ -1,17 +1,32 @@
 """
-Larkfly compiler -- x86-64 instruction encoder + ELF64 writer.
+Larkfly compiler -- x86-64 instruction encoder + ELF64 / PE32+ writers.
 
 No assembler, no linker, no libc.  The compiler emits bytes directly.
-Everything is absolutely addressed (ET_EXEC, non-PIE, fixed load address),
-which removes the need for relocations entirely.
+Everything is absolutely addressed (ET_EXEC / fixed ImageBase, non-PIE), which
+removes the need for relocations entirely.
+
+Two containers share the same absolute-address model:
+
+  * ELF64 (Linux): the header is 0x78 bytes (ehdr + one phdr);
+  * PE32+ (Windows x64): the header is 0x1000 bytes and the single `.text`
+    section starts at RVA = file offset 0x1000, so file offset == RVA.
+  In both cases `VA = base + offset` holds, so labels, `mov r32, imm32` label
+  loads and `here()` work unchanged.  PE image writing lives in winpe.py.
 """
 
 import struct
 
+try:
+    from . import winpe
+except ImportError:                  # pragma: no cover - imported as a script
+    import winpe
+
 BASE = 0x400000
 EHDR_SIZE = 64
 PHDR_SIZE = 56
-CODE_START = EHDR_SIZE + PHDR_SIZE   # 0x78
+CODE_START = EHDR_SIZE + PHDR_SIZE   # 0x78 (ELF header reservation)
+PE_HEADER_SIZE = winpe.PE_HEADER_SIZE   # 0x1000 (PE header reservation)
+PE_IMAGE_BASE = winpe.PE_IMAGE_BASE     # 0x400000, fixed ImageBase
 
 # ---------------------------------------------------------------- registers
 RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI = range(8)
@@ -52,14 +67,24 @@ def _imm64(v):
 
 
 class Asm:
-    def __init__(self, base=BASE):
-        # reserve the ELF header + program header so that buf offsets equal
-        # virtual-address offsets; absolute label addresses then need no fixups
-        self.buf = bytearray(CODE_START)
+    def __init__(self, base=BASE, header_size=CODE_START, target="linux"):
+        # reserve the output header so that buf offsets equal virtual-address
+        # offsets; absolute label addresses then need no fixups.  ELF reserves
+        # CODE_START (0x78) bytes, PE reserves PE_HEADER_SIZE (0x1000) bytes.
+        assert header_size >= 0, header_size
+        self.buf = bytearray(header_size)
+        self.header_size = header_size
         self.base = base
+        # "linux" emits real `syscall` instructions for the Linux x86-64 ABI;
+        # "windows" routes every system call through the runtime's
+        # `rt:win_syscall` shim (winrt.py), which emulates the Linux ABI with
+        # Win32 API calls.  The default keeps every existing Linux emitter and
+        # test byte-identical.
+        self.target = target
         self.labels = {}          # name -> absolute virtual address
         self.fixups = []          # (name, offset_of_rel32, kind)
         self.data_labels = {}
+        self.imports = {}         # dll name -> [func name, ...] (first-seen order)
 
     # ------------------------------------------------------------- raw output
     def emit(self, *chunks):
@@ -261,6 +286,44 @@ class Asm:
         self.fixups.append((name, len(self.buf), "abs32"))
         return self.emit(b"\x00" * 4)
 
+    # ------------------------------------------------------------- PE imports
+    def import_slot(self, dll, func):
+        """Register the import `dll!func` and return its IAT slot label name.
+
+        The label is defined by pe(); use `mov_ri_label(reg, slot)` to load the
+        address of the 8-byte IAT slot and `call_rm(reg)` to call through it.
+        Imports are emitted in first-registration order, one descriptor per DLL.
+        """
+        slot = winpe.iat_slot_name(dll, func)
+        funcs = self.imports.setdefault(dll, [])
+        if func not in funcs:
+            funcs.append(func)
+        return slot
+
+    def call_rm(self, base, disp=0):
+        """call qword [base + disp]  (FF /2)"""
+        rex = _rex(b=base >> 3)
+        sib = _mem_sib(base)
+        rm = 4 if sib is not None else base
+        if disp == 0 and (base & 7) != RBP:
+            return self.emit(rex, 0xFF, _modrm(0, 2, rm), *([sib] if sib is not None else []))
+        if -128 <= disp < 128:
+            return self.emit(rex, 0xFF, _modrm(1, 2, rm),
+                             *([sib] if sib is not None else []), disp & 0xFF)
+        return self.emit(rex, 0xFF, _modrm(2, 2, rm),
+                         *([sib] if sib is not None else []), _imm32(disp))
+
+    def call_import(self, dll, func):
+        """Call an imported Windows API through its IAT slot.
+
+        Emits `mov r11d, imm32(slot); call qword [r11]`.  r11 is the internal
+        scratch register and is clobbered, like every other volatile register
+        at a call boundary.
+        """
+        slot = self.import_slot(dll, func)
+        self.mov_ri_label(R11, slot)
+        return self.call_rm(R11)
+
 
     def alu_rr(self, op, dst, src):
         """op dst, src   op in {add:0x01, or:0x09, and:0x21, sub:0x29, xor:0x31, cmp:0x39, test:0x85, mov:0x89}"""
@@ -348,12 +411,23 @@ class Asm:
 
     def ret(self): return self.emit(0xC3)
     def leave(self): return self.emit(0xC9)
-    def syscall(self): return self.emit(0x0F, 0x05)
+    def syscall(self):
+        if self.target == "windows":
+            # Inline `call rt:win_syscall`: the shim saves/restores every
+            # register except rax, rcx and r11, exactly like the real
+            # instruction's ABI contract used by the runtime.
+            return self.call("rt:win_syscall")
+        return self.emit(0x0F, 0x05)
     def nop(self): return self.emit(0x90)
     def ud2(self): return self.emit(0x0F, 0x0B)
 
     # ------------------------------------------------------------- ELF output
     def elf(self, entry_label):
+        if self.header_size != CODE_START:
+            raise ValueError(
+                "elf() needs the default 0x%X-byte header (got 0x%X); use pe() "
+                "for images built with a different header size"
+                % (CODE_START, self.header_size))
         self.resolve()
         entry = self.labels[entry_label]
         total = len(self.buf)
@@ -386,6 +460,39 @@ class Asm:
         )
         assert len(phdr) == PHDR_SIZE
         return bytes(ehdr + phdr + self.buf[CODE_START:])
+
+    # ------------------------------------------------------------- PE output
+    def pe(self, entry_label):
+        """Resolve labels and return a complete PE32+ (x64) image.
+
+        Requires `Asm(header_size=PE_HEADER_SIZE)`: the header occupies the
+        first 0x1000 bytes and the single RWX `.text` section starts at
+        RVA = file offset 0x1000, so `VA = base + offset` still holds.  The
+        imports registered via import_slot/call_import are appended after the
+        code and static data; the image has a fixed ImageBase (0x400000) and no
+        relocation directory.
+        """
+        if self.header_size != PE_HEADER_SIZE:
+            raise ValueError(
+                "pe() needs Asm(header_size=PE_HEADER_SIZE) (0x%X); got 0x%X"
+                % (PE_HEADER_SIZE, self.header_size))
+        if self.base != PE_IMAGE_BASE:
+            raise ValueError(
+                "pe() requires base=0x%X (the PE ImageBase), got 0x%X"
+                % (PE_IMAGE_BASE, self.base))
+        if getattr(self, "_pe_emitted", False):
+            raise RuntimeError("pe() can only be called once per Asm")
+        self._pe_emitted = True
+        layout = winpe.write_imports(self, self.imports)
+        self.resolve()
+        # The whole image model assumes 32-bit absolute addresses; the image
+        # would be silently truncated in a mov r32, imm32 if any label escaped.
+        for name, addr in self.labels.items():
+            if not (self.base <= addr < 0x100000000):
+                raise ValueError(
+                    "label %r at 0x%X is outside the 32-bit image range "
+                    "0x%X..0x100000000" % (name, addr, self.base))
+        return winpe.build_image(self, entry_label, layout)
 
 
 def load_global(a, dst, label):
