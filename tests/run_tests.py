@@ -57,8 +57,15 @@ def _lark_trim(text):
 
 
 def _cmd_capture(cmd):
-    """Run *cmd* the way rt:run does on Windows and return (exit code, raw stdout)."""
-    proc = subprocess.run("cmd.exe /c " + cmd, capture_output=True)
+    """Run *cmd* the way rt:run does on Windows and return (exit code, raw stdout).
+
+    DEVNULL mirrors rt:run's NULL stdin: a console command that decides to read
+    stdin (find/more/sort with a mangled argument) gets EOF instead of hanging
+    the whole suite. The timeout turns any remaining shell deadlock into a
+    visible failure rather than an infinite wait.
+    """
+    proc = subprocess.run("cmd.exe /c " + cmd, capture_output=True,
+                          stdin=subprocess.DEVNULL, timeout=30)
     return proc.returncode, proc.stdout.decode("latin-1")
 
 
